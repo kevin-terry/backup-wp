@@ -606,7 +606,7 @@ if [ "$DO_DB" -eq 1 ]; then
         # Judge the SQL, not the gzip: a well-compressed dump can be tiny.
         size=$(wc -c < "$DB_SQL.part" | tr -d '[:space:]')
         [ "$size" -gt 4096 ] || die "only $size bytes of SQL came back — treating that as a failure"
-        tail -c 512 "$DB_SQL.part" | grep -q "Dump completed" \
+        grep -q "Dump completed" < <(tail -c 512 "$DB_SQL.part") \
             || warn "no \"Dump completed\" marker — the dump may be truncated"
 
         mv "$DB_GZ.part" "$DB_GZ"
@@ -765,19 +765,21 @@ if [ "$DO_PLUGINS" -eq 1 ]; then
     # so skipping them hides exactly the updates this command exists to find.
     #
     # Nor is loading them enough. Licensed plugins routinely register their
-    # update checker inside `if ( is_admin() )`, and wp-cli is not admin
-    # context — so a perfectly licensed plugin reports "none" forever. Defining
-    # WP_ADMIN makes those checkers register and answer. It is not free: a
-    # plugin may assume wp-admin/includes is loaded whenever is_admin() is true
-    # and fatal without it, so fall back to a plain listing if it misbehaves.
-    admin_ctx=1
-    listing="$(remote_wp --exec="define('WP_ADMIN', true);" \
+    # update checker inside `if ( is_admin() )`, so they need admin context to
+    # report anything. A plugin may still fatal there, so fall back to cli.
+    #
+    # Both contexts are named, never left to the default: wp-cli 3 made admin
+    # the default for plugin commands, so an unnamed fallback is no fallback.
+    # Nor is WP_ADMIN defined by hand through --exec — that runs first, and
+    # wp-cli then skips its own admin setup. --context needs wp-cli 2.5+.
+    ctx="admin"
+    listing="$(remote_wp --context=admin \
                  plugin list --fields=name,status,version,update,update_version \
                              --format=csv 2>/dev/null)" || listing=""
     case "$listing" in
         name,*) ;;
-        *)  admin_ctx=0
-            listing="$(remote_wp plugin list \
+        *)  ctx=cli
+            listing="$(remote_wp --context=cli plugin list \
                          --fields=name,status,version,update,update_version \
                          --format=csv)" \
                 || die "could not list plugins on $SSH_HOST" ;;
@@ -823,7 +825,7 @@ foreach (array_merge(array_keys($r), array_keys($n)) as $f) { echo dirname($f), 
             safe_plugin_slug "$want" \
                 || die "\"$want\" is not a plugin name — those are letters, digits, dots, dashes and underscores"
             # -Fx, because a slug is a name and not a pattern.
-            printf '%s\n' "$installed" | grep -Fqx "$want" \
+            grep -Fqx "$want" <<<"$installed" \
                 || die "no plugin named $want is installed on $SSH_HOST (see: backup-wp $SITE plugins)"
             if is_held "$want"; then
                 info "$want was already held"
@@ -865,8 +867,8 @@ foreach (array_merge(array_keys($r), array_keys($n)) as $f) { echo dirname($f), 
         fi
         if [ "$update" != "available" ]; then
             # Server-managed and never heard from: a human has to go and look.
-            if ! printf '%s\n' "$owned" | grep -Fqx "$name" \
-               && ! printf '%s\n' "$known" | grep -Fqx "$name"; then
+            if ! grep -Fqx "$name" <<<"$owned" \
+               && ! grep -Fqx "$name" <<<"$known"; then
                 silent="$silent $name:$version"
             fi
             continue
@@ -874,7 +876,7 @@ foreach (array_merge(array_keys($r), array_keys($n)) as $f) { echo dirname($f), 
         # -F throughout: a plugin slug is a directory name, not a pattern, and
         # `.` is legal in one. Without it `wp.rocket` matches `wp-rocket` and a
         # server-managed plugin is quietly filed as Composer's and never updated.
-        if printf '%s\n' "$owned" | grep -Fqx "$name"; then
+        if grep -Fqx "$name" <<<"$owned"; then
             printf '    %-26s %-9s → %-9s %scomposer%s\n' \
                 "$name" "$version" "$next" "$DIM" "$RST"
             theirs=$((theirs + 1))
@@ -909,7 +911,7 @@ EOF
         info "that it is current. Check those by hand; --update cannot fetch an"
         info "update nobody reported."
     fi
-    if [ "$admin_ctx" -eq 0 ]; then
+    if [ "$ctx" = cli ]; then
         warn "could not load admin context, so licensed plugins that register"
         warn "their update checks there may be missing from this list"
     fi
@@ -925,7 +927,7 @@ EOF
                 chosen="$chosen $want"
             elif is_held "$want"; then
                 die "$want is held on $SITE — release it with \`backup-wp $SITE plugins --unhold=$want\` if you mean to update it"
-            elif printf '%s\n' "$owned" | grep -Fqx "$want"; then
+            elif grep -Fqx "$want" <<<"$owned"; then
                 die "$want is Composer-managed — update it with \`composer update\` locally, or the next deploy reverts it"
             elif in_list "$want" "$(printf '%s' "$silent" | tr ':' ' ')"; then
                 die "$want reports no updater, so there is no update to fetch — update it by hand"
@@ -949,7 +951,9 @@ EOF
             if [ "$DRY" -eq 1 ]; then
                 info "would update $p"
             else
-                remote_wp plugin update "$p" 2>&1 | sed 's/^/    /' \
+                # The listing's context, so a licensed plugin's updater is
+                # registered when its package is fetched.
+                remote_wp --context="$ctx" plugin update "$p" 2>&1 | sed 's/^/    /' \
                     || warn "$p did not update cleanly"
             fi
         done

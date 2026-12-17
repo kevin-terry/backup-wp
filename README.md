@@ -13,7 +13,7 @@ uploads come down as an rsync delta, so repeat runs only move what changed.
 ## Requirements
 
 - **Local:** `bash`, `rsync`, `gzip`, `tar`, `zstd`, configured SSH key.
-- **Remote:** `wp-cli` on the `PATH` and `mysqldump`.
+- **Remote:** `wp-cli` 2.5 or newer on the `PATH`, and `mysqldump` or `mariadb-dump`.
 
 Works on most hosts with SSH access. Untested on managed hosts like WP Engine.
 

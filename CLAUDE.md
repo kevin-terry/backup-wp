@@ -104,7 +104,8 @@ expansion under `set -u` needs the `${arr[*]-}` form.
   `if` branch aborts the script when the condition is false. Use a full `if`.
 - `cmd | head -1` can SIGPIPE the producer, and under `pipefail` the pipeline
   then reports failure even though it succeeded. Capture into a variable
-  instead of piping when the exit status matters.
+  instead of piping when the exit status matters. `grep -q` exits early the
+  same way, so feed it with `<<<"$var"` or `< <(cmd)` instead of a pipe.
 
 **The remote probe is a heredoc.** `probe_remote` ships a script to the server
 over `ssh bash -s`. It never executes locally, so the test suite extracts it by

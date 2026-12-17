@@ -90,18 +90,25 @@ esac
 case "$last" in
     *"plugin list"*)
         # premium-thing models a licensed plugin: it only reports an update
-        # when the checker registers, which needs admin context.
+        # when the checker registers, which needs admin context. Contexts are
+        # modelled on wp-cli 3, where plugin commands default to admin, and a
+        # hand-defined WP_ADMIN is logged apart because wp-cli then skips its
+        # own admin setup.
         case "$last" in
-            *WP_ADMIN*)
-                echo admin >> "$STUB_CTX_LOG"
-                if [ -n "${STUB_ADMIN_FAILS:-}" ]; then
-                    echo "PHP Fatal error: call to undefined function" >&2
-                    exit 1
-                fi
-                premium="premium-thing,active,5.0,available,5.1" ;;
-            *)  echo plain >> "$STUB_CTX_LOG"
-                premium="premium-thing,active,5.0,none," ;;
+            *--context=cli*) ctx=cli ;;
+            *--context=admin*) ctx=admin ;;
+            *WP_ADMIN*) ctx=exec ;;
+            *) ctx=admin ;;
         esac
+        echo "$ctx" >> "$STUB_CTX_LOG"
+        if [ "$ctx" = cli ]; then
+            premium="premium-thing,active,5.0,none,"
+        elif [ -n "${STUB_ADMIN_FAILS:-}" ]; then
+            echo "PHP Fatal error: call to undefined function" >&2
+            exit 1
+        else
+            premium="premium-thing,active,5.0,available,5.1"
+        fi
         echo "name,status,version,update,update_version"
         echo "in-composer,active,1.0,available,1.1"
         echo "server-only,active,2.0,available,2.5"
@@ -115,6 +122,11 @@ case "$last" in
         fi
         exit 0 ;;
     *"plugin update"*)
+        case "$last" in
+            *--context=cli*) echo update-cli >> "$STUB_CTX_LOG" ;;
+            *--context=admin*) echo update-admin >> "$STUB_CTX_LOG" ;;
+            *) echo update-default >> "$STUB_CTX_LOG" ;;
+        esac
         echo "Plugin updated successfully."
         echo "${last##* }" >> "$STUB_UPDATE_LOG"
         exit 0 ;;
@@ -331,7 +343,7 @@ printf 'path: public_html/wordpress\n' > "$HOMES/c/wp-cli.yml"
 
 probe()      { OUT="$(HOME="$1" PATH="$STUB:$PATH" bash "$PROBE" 2>&1)"; }
 probe_dirs() { printf '%s\n' "$OUT" | awk -F'\t' '/^OK/{print $3}'; }
-probe_has()  { probe_dirs | grep -qx "$1"; }
+probe_has()  { grep -qx "$1" <<<"$(probe_dirs)"; }
 
 probe "$HOMES/a"
 assert_eq "$(probe_dirs)" "$HOMES/a/public_html" \
@@ -442,7 +454,7 @@ TAR="$(find "$BACKUPS" -type f -name "$SITE-*-uploads.tar.zst" 2>/dev/null | hea
 if [ -n "$TAR" ]; then
     ok "builds a .tar.zst"
     if zstd -t "$TAR" >/dev/null 2>&1; then ok "the archive verifies"; else bad "the archive verifies"; fi
-    if zstd -dc "$TAR" 2>/dev/null | tar -tf - 2>/dev/null | grep -q "uploads/2026/01/hero.jpg"; then
+    if grep -q "uploads/2026/01/hero.jpg" < <(zstd -dc "$TAR" 2>/dev/null | tar -tf - 2>/dev/null); then
         ok "the archive contains the media"
     else
         bad "the archive contains the media"
@@ -510,7 +522,7 @@ case "$OUT" in
 esac
 
 # Licensed plugins register their update checker inside is_admin(), so the
-# listing has to run with WP_ADMIN defined or their updates stay invisible.
+# listing has to ask wp-cli for admin context or their updates stay invisible.
 assert_eq "$(head -1 "$TMP/context.log")" "admin" "asks in admin context first"
 assert_has "premium-thing" "finds a licensed plugin's update"
 assert_has "5.1"           "...with the version it would move to"
@@ -520,9 +532,12 @@ case "$OUT" in
 esac
 
 : > "$TMP/updated.log"
+: > "$TMP/context.log"
 run plugins --update
 assert_eq "$(sort "$TMP/updated.log" | tr '\n' ' ')" "premium-thing server-only " \
           "--update covers the licensed plugin too"
+assert_eq "$(grep '^update-' "$TMP/context.log" | sort -u)" "update-admin" \
+          "...updating in the context it listed in"
 
 # --update=<name> narrows to one plugin, leaving the rest alone
 : > "$TMP/updated.log"
@@ -554,10 +569,17 @@ assert_eq "$(wc -l < "$TMP/updated.log" | tr -d ' ')" "0" "...having updated not
 : > "$TMP/context.log"
 STUB_ADMIN_FAILS=1 run plugins
 assert_rc 0 "survives admin context failing"
-assert_eq "$(sort -u "$TMP/context.log" | tr '\n' ' ')" "admin plain " \
-          "...by retrying without it"
+assert_eq "$(sort -u "$TMP/context.log" | tr '\n' ' ')" "admin cli " \
+          "...by retrying in cli context, named rather than defaulted"
 assert_has "could not load admin context" "...and warns that updates may be hidden"
 assert_has "no updater" "...marking the licensed plugin as unreported"
+
+: > "$TMP/updated.log"
+: > "$TMP/context.log"
+STUB_ADMIN_FAILS=1 run plugins --update
+assert_eq "$(cat "$TMP/updated.log")" "server-only" "the fallback still updates"
+assert_eq "$(grep '^update-' "$TMP/context.log" | sort -u)" "update-cli" \
+          "...in cli context, where the listing succeeded"
 
 : > "$TMP/updated.log"
 run plugins --update -n
